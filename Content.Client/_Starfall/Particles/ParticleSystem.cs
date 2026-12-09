@@ -1,7 +1,6 @@
 using System.Numerics;
 using Content.Shared._Starfall.Particles;
 using Content.Shared.CCVar;
-using Robust.Client.GameObjects;
 using Robust.Client.Graphics;
 using Robust.Client.ResourceManagement;
 using Robust.Shared.Configuration;
@@ -24,7 +23,6 @@ public sealed partial class ParticleSystem : EntitySystem
     [Dependency] private IConfigurationManager _cfg = null!;
     [Dependency] private IEyeManager _eye = null!;
     [Dependency] private IResourceCache _resourceCache = null!;
-    [Dependency] private SpriteSystem _spriteSystem = null!;
 
     private readonly List<ActiveEmitter> _emitters = new();
     private readonly Dictionary<uint, ActiveEmitter> _emittersByHandle = new();
@@ -111,6 +109,7 @@ public sealed partial class ParticleSystem : EntitySystem
         _overlayManager.RemoveOverlay(_overlay);
         _emitters.Clear();
         _emittersByHandle.Clear();
+        _pendingSubEmitters.Clear(); // Starlight
         _curveCache.Clear();
         _liveParticleCount = 0;
     }
@@ -140,9 +139,10 @@ public sealed partial class ParticleSystem : EntitySystem
                 e.LiveParticles.Clear();
                 RemoveEmitterAt(i);
             }
-            if (_emitters.Count == 0)
-                return;
         }
+
+        if (_emitters.Count == 0 && _pendingSubEmitters.Count == 0) // Starlight
+            return; // Starlight
 
         var eye = _eye.CurrentEye;
         var eyePos = eye.Position.Position;
@@ -151,7 +151,7 @@ public sealed partial class ParticleSystem : EntitySystem
         var viewBounds = new Box2(eyePos - halfSize, eyePos + halfSize);
         var currentMapId = eye.Position.MapId;
 
-        _pendingSubEmitters.Clear();
+        var (sin, cos) = MathF.SinCos(-eyeAngle); // Starlight
         // Iterate emitters in reverse so we can safely remove exhausted ones by index.
         // For each emitter: skip full simulation if off-screen (only age particles), otherwise tick it.
         // Remove any emitter that is exhausted and has no live particles left.
@@ -159,30 +159,21 @@ public sealed partial class ParticleSystem : EntitySystem
         {
             var emitter = _emitters[i];
 
-            // Check if attached entity was deleted even when off-screen.
-            if (emitter.AttachedEntity is { } attachedEnt && Deleted(attachedEnt))
-            {
-                emitter.Exhausted = true;
-                emitter.AttachedEntity = null;
-            }
+            RefreshEmitterCoordinates(emitter); // Starlight
 
-            if (Deleted(emitter.Coordinates.EntityId))
-            {
-                _liveParticleCount -= emitter.LiveCount;
-                RemoveEmitterAt(i);
-                continue;
-            }
-
-            emitter.MapCoords = _transform.ToMapCoordinates(emitter.Coordinates);
-
-            var inView = emitter.MapCoords.MapId == currentMapId
-                && (viewBounds.Contains(emitter.MapCoords.Position)
-                    || HasVisibleParticles(emitter, viewBounds, eyeAngle));
+            var inView = (emitter.MapCoords.MapId == currentMapId && viewBounds.Contains(emitter.MapCoords.Position)) // Starlight
+                || HasVisibleParticles(emitter, currentMapId, viewBounds, cos, sin); // Starlight
 
             if (inView)
+            {
                 UpdateEmitterSimulation(emitter, frameTime, eyeAngle);
+            }
             else
-                AgeOffScreenParticles(emitter, frameTime);
+            {
+                var elapsed = emitter.SimulationAccumulator + frameTime; // Starlight
+                emitter.SimulationAccumulator = 0f; // Starlight
+                AgeOffScreenParticles(emitter, elapsed, eyeAngle); // Starlight
+            }
 
             if (emitter.Exhausted && emitter.LiveCount == 0)
                 RemoveEmitterAt(i);
@@ -199,35 +190,48 @@ public sealed partial class ParticleSystem : EntitySystem
             subIdx++;
             SpawnEffect(id, coords, depth: depth);
         }
+
+        _pendingSubEmitters.Clear(); // Starlight
     }
 
     private void UpdateEmitterSimulation(ActiveEmitter emitter, float frameTime, float eyeAngle)
     {
         var interval = GetSimulationInterval();
-        if (interval <= 0f)
-        {
-            emitter.SimulationAccumulator = 0f;
-            TickEmitter(emitter, frameTime, eyeAngle);
-            return;
-        }
-
         emitter.SimulationAccumulator += frameTime;
         if (emitter.SimulationAccumulator < interval)
             return;
 
-        // Preserve all elapsed time so reduced-frequency simulation changes smoothness, not speed.
-        var simulationTime = Math.Min(emitter.SimulationAccumulator, 0.1f);
+        // Starlight, Keep elapsed time for lifetimes and deadlines. Limit motion only on reduced-frequency steps.
+        var elapsed = emitter.SimulationAccumulator; // Starlight
+        var simulationTime = interval > 0f ? Math.Min(elapsed, 0.1f) : elapsed; // Starlight
         emitter.SimulationAccumulator = 0f;
-        TickEmitter(emitter, simulationTime, eyeAngle);
+        TickEmitter(emitter, simulationTime, elapsed, eyeAngle); // Starlight
     }
 
-    private bool HasVisibleParticles(ActiveEmitter emitter, Box2 viewBounds, float eyeAngle)
+    // Starlight, Trails can remain visible across maps and with the center of the quad outside the viewport.
+    internal bool HasVisibleParticles(ActiveEmitter emitter, MapId mapId, Box2 bounds, float cos, float sin)
     {
+        #region Starlight
+        var baseHalfSize = (emitter.Overrides?.ParticleSize ?? emitter.Proto.ParticleSize) * 0.5f;
+        var stretchFactor = emitter.Overrides?.StretchFactor ?? emitter.Proto.StretchFactor;
         foreach (var particle in emitter.LiveParticles)
         {
-            if (viewBounds.Contains(ComputeParticleWorldPos(particle, emitter, eyeAngle)))
+            var local = particle.LocalOffset;
+            var offset = new Vector2((local.X * cos) - (local.Y * sin), (local.X * sin) + (local.Y * cos));
+            var coordinates = GetParticleMapCoordinates(particle, emitter, offset);
+            if (coordinates.MapId != mapId)
+                continue;
+
+            if (bounds.Contains(coordinates.Position))
+                return true;
+
+            var speed = stretchFactor > 0f ? particle.Velocity.Length() : 0f;
+            var halfSize = GetParticleHalfSize(particle, emitter, baseHalfSize);
+            var radius = GetParticleCullRadius(halfSize, GetParticleStretch(stretchFactor, speed));
+            if (bounds.Enlarged(radius).Contains(coordinates.Position))
                 return true;
         }
+        #endregion
 
         return false;
     }

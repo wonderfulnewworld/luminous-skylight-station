@@ -11,6 +11,7 @@ internal sealed class ParticleCurveCache
     public const int Resolution = 128;
 
     public float[]? Alpha { get; init; }
+    public bool[]? ExactAlphaIntervals { get; init; } // Starlight
     public float[]? Size { get; init; }
     public float[]? Speed { get; init; }
     public float[]? Emission { get; init; }

@@ -2,6 +2,7 @@ using System.Numerics;
 using Content.Shared._Starfall.Particles;
 using Robust.Client.Graphics;
 using Robust.Shared.Enums;
+using Robust.Shared.Map;
 using Robust.Shared.Prototypes;
 
 namespace Content.Client._Starfall.Particles;
@@ -19,7 +20,7 @@ public sealed partial class ParticleOverlay : Overlay
 
     // Shader cache
     private readonly Dictionary<string, ShaderInstance?> _shaderCache = new();
-    private readonly Dictionary<EntityUid, Matrix3x2> _coordinateMatrices = new();
+    private readonly Dictionary<EntityUid, (MapId Map, Matrix3x2 Matrix)> _coordinateMatrices = new(); // Starlight
 
     private readonly List<ActiveEmitter> _sortBuffer = new();
     private static readonly Comparison<ActiveEmitter> RenderLayerComparison =
@@ -56,6 +57,7 @@ public sealed partial class ParticleOverlay : Overlay
         var cosR = MathF.Cos(-eyeAngle);
         var sinR = MathF.Sin(-eyeAngle);
         _coordinateMatrices.Clear();
+        var viewBounds = args.WorldBounds.CalcBoundingBox(); // Starlight
 
         // Sort emitters, lowest layers render first
         _sortBuffer.Clear();
@@ -63,9 +65,12 @@ public sealed partial class ParticleOverlay : Overlay
         var requiresSort = false;
         foreach (var emitter in _system.GetEmitters())
         {
-            if (emitter.MapCoords.MapId != mapId)
+            if (emitter.Frames.Length == 0 || emitter.LiveCount == 0)
                 continue;
-            if (emitter.Frames.Length == 0)
+
+            // Starlight, A trail can still be visible on its old map after the emitter moves.
+            var originVisible = emitter.MapCoords.MapId == mapId && args.WorldBounds.Contains(emitter.MapCoords.Position); // Starlight
+            if (!originVisible && !_system.HasVisibleParticles(emitter, mapId, viewBounds, cosR, sinR)) // Starlight
                 continue;
 
             _sortBuffer.Add(emitter);
@@ -91,6 +96,7 @@ public sealed partial class ParticleOverlay : Overlay
             var ovr = emitter.Overrides;
             var tex = emitter.Frames[emitter.AnimFrame];
             var baseHalfSize = (ovr?.ParticleSize ?? proto.ParticleSize) * 0.5f;
+            var stretchFactor = ovr?.StretchFactor ?? proto.StretchFactor; // Starlight
 
             // Resolve shader override takes precedence, then prototype, then null
             var wantedShader = ovr?.Shader ?? (string.IsNullOrEmpty(proto.Shader) ? null : proto.Shader);
@@ -140,93 +146,83 @@ public sealed partial class ParticleOverlay : Overlay
                 // AlphaOverLifetime: multiplied on top of color alpha
                 if (emitter.Curves.Alpha is { } alphaCurve)
                 {
-                    var alpha = ParticleCurveCache.Sample(alphaCurve, particle.CurveIndex, particle.CurveLerp);
+                    // Starlight, Sample authored breakpoints inside a baked alpha interval.
+                    var alpha = emitter.Curves.ExactAlphaIntervals is { } exact && exact[particle.CurveIndex] // Starlight
+                        ? ParticleSystem.SampleCurve(proto.AlphaOverLifetime, t) // Starlight
+                        : ParticleCurveCache.Sample(alphaCurve, particle.CurveIndex, particle.CurveLerp); // Starlight
                     color = color.WithAlpha(color.A * alpha);
                 }
 
-                // Size: base * intensity * SizeMultiplier * SizeOverLifetime curve
-                var halfSize = baseHalfSize * particle.SpawnIntensity * particle.SizeMultiplier;
-                if (emitter.Curves.Size is { } sizeCurve)
-                    halfSize *= ParticleCurveCache.Sample(sizeCurve, particle.CurveIndex, particle.CurveLerp);
+                var halfSize = ParticleSystem.GetParticleHalfSize(particle, emitter, baseHalfSize); // Starlight
 
                 // Convert screen-space LocalOffset to world offset
                 var local = particle.LocalOffset;
-                var worldOffset = new Vector2(local.X * cosR - local.Y * sinR,
-                                              local.X * sinR + local.Y * cosR);
+                var worldOffset = new Vector2((local.X * cosR) - (local.Y * sinR),
+                                              (local.X * sinR) + (local.Y * cosR));
 
+                // Starlight, Use the particle's captured space and map.
                 Vector2 worldPos;
-                switch (proto.ResolvedSimulationSpace)
+                var coordinateMatrix = Matrix3x2.Identity;
+                #region Starlight
+                switch (particle.SimulationSpace)
                 {
                     case ParticleSimulationSpace.Map:
-                        worldPos = particle.SpawnMapPosition + worldOffset;
+                        if (particle.SpawnMapCoordinates.MapId != mapId)
+                            continue;
+
+                        worldPos = particle.SpawnMapCoordinates.Position + worldOffset;
                         break;
                     case ParticleSimulationSpace.Grid:
                     {
                         var coordinates = particle.SpawnCoordinates;
-                        if (!_entityManager.EntityExists(coordinates.EntityId))
-                            continue;
-                        if (!_coordinateMatrices.TryGetValue(coordinates.EntityId, out var matrix))
+                        if (!_coordinateMatrices.TryGetValue(coordinates.EntityId, out var parent))
                         {
-                            matrix = _transform.GetWorldMatrix(coordinates.EntityId);
-                            _coordinateMatrices.Add(coordinates.EntityId, matrix);
+                            if (!_entityManager.TryGetComponent(coordinates.EntityId, out TransformComponent? xform))
+                                continue;
+
+                            parent = (xform.MapID, _transform.GetWorldMatrix(xform));
+                            _coordinateMatrices.Add(coordinates.EntityId, parent);
                         }
 
-                        worldPos = Vector2.Transform(coordinates.Position + worldOffset, matrix);
+                        if (parent.Map != mapId)
+                            continue;
+
+                        coordinateMatrix = parent.Matrix;
+                        worldPos = Vector2.Transform(coordinates.Position + worldOffset, coordinateMatrix);
                         break;
                     }
                     default:
+                        if (emitter.MapCoords.MapId != mapId)
+                            continue;
+
                         worldPos = screenOrigin + worldOffset;
                         break;
                 }
+                #endregion
 
-                // Cull particles individually. The emitter itself may already be off-screen while
-                // a long-lived trail is still visible behind it.
-                if (!args.WorldBounds.Contains(worldPos))
+                // Starlight, Cull by the quad's extent, including velocity stretch.
+                #region Starlight
+                var alignToVelocity = stretchFactor > 0f || proto.AlignToVelocity;
+                var speed = alignToVelocity ? particle.Velocity.Length() : 0f;
+                var stretchY = ParticleSystem.GetParticleStretch(stretchFactor, speed);
+                if (!args.WorldBounds.Enlarged(ParticleSystem.GetParticleCullRadius(halfSize, stretchY)).Contains(worldPos))
                     continue;
 
-                // StretchFactor: elongate along velocity direction proportional to speed.
-                // Rotation is derived from the velocity unit vector +precomputed eye cos/sin
-                var stretchFactor = ovr?.StretchFactor ?? proto.StretchFactor;
-                if (stretchFactor > 0f)
+                if (alignToVelocity && speed > 0.001f)
                 {
-                    var velLenSq = particle.Velocity.LengthSquared();
-                    if (velLenSq > 0.001f * 0.001f)
-                    {
-                        var velLen = MathF.Sqrt(velLenSq);
-                        var stretchY = 1f + velLen * stretchFactor;
-                        // Rotate velocity unit vector by -eyeAngle using precomputed cosR/sinR.
-                        // ux = vel.X/velLen,  uy = vel.Y/velLen
-                        // cV = cos(-eye+velAngle) = cosR*uy - sinR*ux
-                        // sV = sin(-eye+velAngle) = sinR*uy + cosR*ux
-                        var invLen = 1f / velLen;
-                        var ux = particle.Velocity.X * invLen;
-                        var uy = particle.Velocity.Y * invLen;
-                        var cV = cosR * uy - sinR * ux;
-                        var sV = sinR * uy + cosR * ux;
-                        handle.SetTransform(new Matrix3x2(cV, sV, -sV, cV, worldPos.X, worldPos.Y));
-                        handle.DrawTextureRect(tex,
-                            new Box2(-halfSize, -halfSize * stretchY, halfSize, halfSize * stretchY),
-                            color);
-                        continue;
-                    }
-                }
+                    var direction = particle.Velocity / speed;
+                    var rotation = new Vector2((cosR * direction.Y) - (sinR * direction.X),
+                                               (sinR * direction.Y) + (cosR * direction.X));
+                    if (particle.SimulationSpace == ParticleSimulationSpace.Grid)
+                        rotation = Vector2.TransformNormal(rotation, coordinateMatrix);
 
-                // AlignToVelocity: rotate sprite to face its velocity direction.
-                if (proto.AlignToVelocity)
-                {
-                    var velLenSq = particle.Velocity.LengthSquared();
-                    if (velLenSq > 0.001f * 0.001f)
-                    {
-                        var invLen = 1f / MathF.Sqrt(velLenSq);
-                        var ux = particle.Velocity.X * invLen;
-                        var uy = particle.Velocity.Y * invLen;
-                        var cos = cosR * uy - sinR * ux;
-                        var sin = sinR * uy + cosR * ux;
-                        handle.SetTransform(new Matrix3x2(cos, sin, -sin, cos, worldPos.X, worldPos.Y));
-                        handle.DrawTextureRect(tex, new Box2(-halfSize, -halfSize, halfSize, halfSize), color);
-                        continue;
-                    }
+                    handle.SetTransform(new Matrix3x2(rotation.X, rotation.Y, -rotation.Y, rotation.X, worldPos.X, worldPos.Y));
+                    handle.DrawTextureRect(tex,
+                        new Box2(-halfSize, -halfSize * stretchY, halfSize, halfSize * stretchY),
+                        color);
+                    continue;
                 }
+                #endregion
 
                 // Most particles do not rotate. Reuse the eye rotation calculated once above
                 // instead of doing two trig calls per particle. The boring case should be cheap. =^..^=

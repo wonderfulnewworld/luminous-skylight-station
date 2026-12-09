@@ -57,9 +57,7 @@ public sealed partial class ParticleSystem
         Color? colorOverride = null,
         ParticleRuntimeOverrides? overrides = null,
         Vector2? initialVelocity = null)
-    {
-        return SpawnEffect(effectId, coords, null, colorOverride, overrides, initialVelocity);
-    }
+        => SpawnEffect(effectId, coords, null, colorOverride, overrides, initialVelocity);
 
     /// <summary>
     /// Stops and removes a particle emitter by its <see cref="ActiveEmitter"/> reference. Nullable.
@@ -73,10 +71,7 @@ public sealed partial class ParticleSystem
     /// <summary>
     /// Stops and removes a particle emitter by its numeric handle.
     /// </summary>
-    public void RemoveParticle(uint handle)
-    {
-        StopEffect(handle);
-    }
+    public void RemoveParticle(uint handle) => StopEffect(handle);
 
     /// <summary>Stops a running emitter, preventing new particles from being emitted. Existing particles live out their lifetime.</summary>
     public void StopEffect(uint handle)
@@ -88,10 +83,7 @@ public sealed partial class ParticleSystem
     }
 
     /// <summary>Stops a running emitter by direct reference. Existing particles live out their lifetime.</summary>
-    public static void StopEffect(ActiveEmitter emitter)
-    {
-        emitter.Exhausted = true;
-    }
+    public static void StopEffect(ActiveEmitter emitter) => emitter.Exhausted = true;
 
     /// <summary>Updates the intensity multiplier on a running emitter by handle.</summary>
     public void UpdateIntensity(uint handle, float intensity)
@@ -103,15 +95,9 @@ public sealed partial class ParticleSystem
     }
 
     /// <summary>Updates the intensity multiplier on a running emitter by direct reference.</summary>
-    public static void UpdateIntensity(ActiveEmitter emitter, float intensity)
-    {
-        emitter.Intensity = Math.Max(intensity, 0f);
-    }
+    public static void UpdateIntensity(ActiveEmitter emitter, float intensity) => emitter.Intensity = Math.Max(intensity, 0f);
 
-    public IReadOnlyList<ActiveEmitter> GetEmitters()
-    {
-        return _emitters;
-    }
+    public IReadOnlyList<ActiveEmitter> GetEmitters() => _emitters;
 
     /// <summary>
     /// Immediately destroys all active emitters and kills every live particle.
@@ -123,23 +109,43 @@ public sealed partial class ParticleSystem
         var count = _emitters.Count;
         _emitters.Clear();
         _emittersByHandle.Clear();
+        _pendingSubEmitters.Clear(); // Starlight
         _liveParticleCount = 0;
         return count;
     }
 
     /// <summary>Spawns a particle effect at a given map coordinate.</summary>
-    public ActiveEmitter? SpawnEffect(ProtoId<ParticleEffectPrototype> effectId, MapCoordinates coords, EntityUid? attachedEntity = null, Color? colorOverride = null, ParticleRuntimeOverrides? overrides = null, Vector2? initialVelocity = null)
-    {
-        return SpawnEffect(effectId,
-            coords,
-            depth: 0,
-            attachedEntity: attachedEntity,
-            colorOverride: colorOverride,
-            overrides: overrides,
-            initialVelocity: initialVelocity);
-    }
+    public ActiveEmitter? SpawnEffect(
+        ProtoId<ParticleEffectPrototype> effectId,
+        MapCoordinates coords,
+        EntityUid? attachedEntity = null,
+        Color? colorOverride = null,
+        ParticleRuntimeOverrides? overrides = null,
+        Vector2? initialVelocity = null)
+        => SpawnEffect(effectId, coords, 0, attachedEntity, colorOverride, overrides, initialVelocity);
 
-    private ActiveEmitter? SpawnEffect(ProtoId<ParticleEffectPrototype> effectId, MapCoordinates coords, int depth, EntityUid? attachedEntity = null, Color? colorOverride = null, ParticleRuntimeOverrides? overrides = null, Vector2? initialVelocity = null)
+    // Starlight, Configure component emitters before the first burst.
+    internal ActiveEmitter? SpawnEffect(
+        ProtoId<ParticleEffectPrototype> effectId,
+        MapCoordinates coords,
+        EntityUid attachedEntity,
+        Color? colorOverride,
+        float intensity,
+        Vector2? spawnOffset)
+        => SpawnEffect(effectId, coords, 0, attachedEntity, colorOverride, intensity: intensity, spawnOffset: spawnOffset);
+
+    private ActiveEmitter? SpawnEffect(
+        ProtoId<ParticleEffectPrototype> effectId,
+        MapCoordinates coords,
+        int depth,
+        EntityUid? attachedEntity = null,
+        Color? colorOverride = null,
+        ParticleRuntimeOverrides? overrides = null,
+        Vector2? initialVelocity = null,
+        float intensity = 1f,
+        Vector2? spawnOffset = null,
+        EntityUid? targetEntity = null,
+        Vector2? targetPosition = null)
     {
         if (coords.MapId == MapId.Nullspace || !_mapSystem.MapExists(coords.MapId))
             return null;
@@ -155,6 +161,9 @@ public sealed partial class ParticleSystem
 
         if (!ValidatePrototypeForSpawn(proto))
             return null;
+
+        if (depth > 0 && RunsUntilStopped(proto)) // Starlight
+            return null; // Starlight
 
         // Skip quality check if this is a gameplay-critical particle
         if (_quality == 0 && !proto.IgnoreQualitySettings)
@@ -174,11 +183,21 @@ public sealed partial class ParticleSystem
         }
 
         var emitter = CreateEmitter(proto, coords, attachedEntity);
+        if (emitter == null) // Starlight
+            return null; // Starlight
+
         emitter.ColorOverride = colorOverride;
         emitter.SubEmitterDepth = depth;
+        emitter.Intensity = Math.Max(intensity, 0f); // Starlight
+        emitter.SpawnOffset = spawnOffset ?? proto.SpawnOffset; // Starlight
+        emitter.TargetEntity = targetEntity; // Starlight
+        emitter.TargetPosition = targetPosition; // Starlight
 
         if (overrides != null)
             ApplyOverrides(emitter, overrides);
+
+        var eyeAngle = (float)_eye.CurrentEye.Rotation; // Starlight
+        UpdateEmitterAngle(emitter, eyeAngle); // Starlight
 
         // Pre-seed velocity so burst emitters can use InheritVelocity correctly.
         if (initialVelocity.HasValue)
@@ -193,7 +212,7 @@ public sealed partial class ParticleSystem
         _emittersByHandle.Add(emitter.Handle, emitter);
 
         if (proto.Burst)
-            BurstEmit(emitter);
+            BurstEmit(emitter, eyeAngle); // Starlight
 
         return emitter;
     }
@@ -214,10 +233,7 @@ public sealed partial class ParticleSystem
     /// Patches runtime overrides on a live emitter by direct reference.
     /// Use this when you already have the <see cref="ActiveEmitter"/> from <see cref="SpawnEffect"/>.
     /// </summary>
-    public static void UpdateRuntime(ActiveEmitter emitter, ParticleRuntimeOverrides overrides)
-    {
-        ApplyOverrides(emitter, overrides);
-    }
+    public static void UpdateRuntime(ActiveEmitter emitter, ParticleRuntimeOverrides overrides) => ApplyOverrides(emitter, overrides);
 
     private static void ApplyOverrides(ActiveEmitter emitter, ParticleRuntimeOverrides src)
     {
@@ -254,30 +270,25 @@ public sealed partial class ParticleSystem
         dst.Duration = src.Duration ?? dst.Duration;
         dst.SpreadAngle = src.SpreadAngle ?? dst.SpreadAngle;
         dst.SpawnOffset = src.SpawnOffset ?? dst.SpawnOffset;
+        dst.EmitAngle = src.EmitAngle ?? dst.EmitAngle; // Starlight
 
-        if (src.EmitAngle is { } emitAngle)
+        if (emitter.Proto.MaxCount == null && // Starlight
+            (src.EmissionRate.HasValue || src.Lifetime.HasValue || src.LifetimeVariance.HasValue)) // Starlight
         {
-            dst.EmitAngle = emitAngle;
-            if (emitter.TargetEntity == null && emitter.TargetPosition == null)
-                emitter.EffectiveEmitAngle = (float)emitAngle.Theta;
+            emitter.ResolvedPrototypeMaxCount = CalculateMaxCount(emitter.Proto, dst); // Starlight
         }
     }
 
     /// <summary>
     /// Spawns a particle effect whose emission direction tracks a target entity each tick.
-    /// When the entity is deleted the emitter retains its last angle.
+    /// When the entity is deleted the emitter uses its fallback position, or retains its last aim direction.
     /// </summary>
     public ActiveEmitter? SpawnEffectAimAt(
         ProtoId<ParticleEffectPrototype> effectId,
         MapCoordinates coords,
         EntityUid targetEntity,
         EntityUid? attachedEntity = null)
-    {
-        var emitter = SpawnEffect(effectId, coords, attachedEntity);
-        if (emitter != null)
-            emitter.TargetEntity = targetEntity;
-        return emitter;
-    }
+        => SpawnEffect(effectId, coords, depth: 0, attachedEntity: attachedEntity, targetEntity: targetEntity);
 
     /// <summary>
     /// Spawns a particle effect whose emission direction points at a fixed world position.
@@ -287,10 +298,5 @@ public sealed partial class ParticleSystem
         MapCoordinates coords,
         Vector2 targetWorldPosition,
         EntityUid? attachedEntity = null)
-    {
-        var emitter = SpawnEffect(effectId, coords, attachedEntity);
-        if (emitter != null)
-            emitter.TargetPosition = targetWorldPosition;
-        return emitter;
-    }
+        => SpawnEffect(effectId, coords, depth: 0, attachedEntity: attachedEntity, targetPosition: targetWorldPosition);
 }

@@ -67,7 +67,7 @@ public sealed class ActiveEmitter
     /// <summary>Pre-sampled prototype curves shared by emitters of the same effect.</summary>
     internal ParticleCurveCache Curves = null!;
 
-    /// <summary>Explicit prototype max or the automatically calculated fallback.</summary>
+    /// <summary>Explicit prototype max or the automatic cap after runtime emission and lifetime overrides.</summary>
     internal int ResolvedPrototypeMaxCount;
 
     // =^..^= Velocity tracking =^..^=
@@ -92,6 +92,15 @@ public sealed class ActiveEmitter
 
     /// <summary>Resolved emit angle in radians, recomputed each tick from the target if one is set.</summary>
     public float EffectiveEmitAngle;
+
+    #region Starlight
+    // Keep the last aim in map space and cache the spawn coordinates and rotations for the emission step.
+    internal Vector2? LastAimDirection;
+    internal Angle CoordinateRotation;
+    internal Angle AttachmentRotation;
+    internal EntityCoordinates ParticleSpawnCoordinates;
+    internal Vector2 WorldSpawnOffset;
+    #endregion
 
     // =^..^= Timed bursts =^..^=
 

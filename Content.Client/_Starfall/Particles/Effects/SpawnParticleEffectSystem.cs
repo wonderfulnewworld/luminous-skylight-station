@@ -20,8 +20,8 @@ public sealed partial class SpawnParticleEffectSystem : EntityEffectSystem<Trans
             return;
         }
 
-        // Infinite-duration effects (Duration == 0, not burst, no timed bursts) can never be stopped and are not appropriate for this use case, which is meant for short-lived effects like hit sparks or explosion flashes.
-        if (proto.Duration == TimeSpan.Zero && proto is { Burst: false, Bursts.Count: 0 })
+        // Starlight, Entity effects have no way to stop continuous emission after their timed bursts.
+        if (ParticleSystem.RunsUntilStopped(proto)) // Starlight
         {
             Log.Error($"SpawnParticleEffect tried to spawn '{args.Effect.Effect}' which has infinite duration (Duration=0, Burst=false). " +
                       $"Set a finite Duration or use Burst mode.");

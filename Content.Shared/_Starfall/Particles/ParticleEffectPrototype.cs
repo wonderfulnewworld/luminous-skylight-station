@@ -251,7 +251,7 @@ public sealed partial class ParticleEffectPrototype : IPrototype, IInheritingPro
     /// </summary>
     [DataField] public int? MaxCount { get; private set; }
 
-    /// <summary>When true, emits all <see cref="MaxCount"/> particles at once then stops immediately.</summary>
+    /// <summary>Emits an initial burst and disables continuous emission when true.</summary>
     [DataField] public bool Burst { get; private set; }
 
     /// <summary>Timed burst entries. Can be combined with continuous emission.</summary>

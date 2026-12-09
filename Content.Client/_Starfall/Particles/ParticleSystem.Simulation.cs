@@ -1,6 +1,7 @@
 using System.Numerics;
 using Content.Shared._Starfall.Particles;
 using Robust.Shared.Map;
+using Robust.Shared.Prototypes;
 
 namespace Content.Client._Starfall.Particles;
 
@@ -15,8 +16,8 @@ public sealed partial class ParticleSystem
         var cos = MathF.Cos(radians);
         var sin = MathF.Sin(radians);
         return new Vector2(
-            vector.X * cos - vector.Y * sin,
-            vector.X * sin + vector.Y * cos);
+            (vector.X * cos) - (vector.Y * sin),
+            (vector.X * sin) + (vector.Y * cos));
     }
     private static void SimulateParticle(
         ParticleData p,
@@ -75,9 +76,9 @@ public sealed partial class ParticleSystem
         // Noise
         if (noiseStr > 0f)
         {
-            var ageSec = p.Age;
-            var nx = ValueNoise(p.NoiseOffset.X + ageSec * noiseFreq, p.NoiseOffset.Y);
-            var ny = ValueNoise(p.NoiseOffset.X, p.NoiseOffset.Y + ageSec * noiseFreq);
+            var noiseTime = p.Age * noiseFreq;
+            var nx = ValueNoise(p.NoiseOffset.X + noiseTime, p.NoiseOffset.Y);
+            var ny = ValueNoise(p.NoiseOffset.X, p.NoiseOffset.Y + noiseTime);
             p.LocalOffset += new Vector2(nx, ny) * noiseStr * dt;
         }
 
@@ -86,54 +87,81 @@ public sealed partial class ParticleSystem
             p.Rotation += p.RotationSpeed * dt;
     }
 
-    /// <summary>Converts a particle's screen-space LocalOffset to a world position.</summary>
-    private Vector2 ComputeParticleWorldPos(ParticleData p, ActiveEmitter emitter, float eyeAngle)
+    private MapCoordinates GetParticleMapCoordinates(ParticleData particle, ActiveEmitter emitter, float eyeAngle) => GetParticleMapCoordinates(particle, emitter, RotateVector(particle.LocalOffset, -eyeAngle)); // Starlight
+
+    #region Starlight
+    private MapCoordinates GetParticleMapCoordinates(ParticleData particle, ActiveEmitter emitter, Vector2 offset)
     {
-        var worldOffset = RotateVector(p.LocalOffset, -eyeAngle);
-        switch (emitter.Proto.ResolvedSimulationSpace)
+        switch (particle.SimulationSpace)
         {
             case ParticleSimulationSpace.Map:
-                return p.SpawnMapPosition + worldOffset;
+                return particle.SpawnMapCoordinates.Offset(offset);
             case ParticleSimulationSpace.Grid:
-                var particleCoords = new EntityCoordinates(
-                    p.SpawnCoordinates.EntityId,
-                    p.SpawnCoordinates.Position + worldOffset);
-                return Deleted(particleCoords.EntityId)
-                    ? emitter.MapCoords.Position
-                    : _transform.ToMapCoordinates(particleCoords).Position;
+                var coordinates = particle.SpawnCoordinates;
+                return Deleted(coordinates.EntityId)
+                    ? MapCoordinates.Nullspace
+                    : _transform.ToMapCoordinates(coordinates.Offset(offset));
             default:
-                return emitter.MapCoords.Position + worldOffset;
+                return emitter.MapCoords.Offset(offset);
         }
     }
 
-    /// <summary>
-    /// Ages particles on off-screen emitters without running full simulation.
-    /// Kills expired particles and decrements the live count.
-    /// </summary>
-    private void AgeOffScreenParticles(ActiveEmitter emitter, float dt)
+    // Use the same quad bounds for visibility checks and rendering.
+    internal static float GetParticleHalfSize(ParticleData particle, ActiveEmitter emitter, float baseHalfSize)
     {
-        emitter.Age += TimeSpan.FromSeconds(dt);
-        var duration = emitter.Overrides?.Duration ?? emitter.Proto.Duration;
-        if (!emitter.Exhausted && duration > TimeSpan.Zero && emitter.Age >= duration)
-            emitter.Exhausted = true;
+        var halfSize = baseHalfSize * particle.SpawnIntensity * particle.SizeMultiplier;
+        if (emitter.Curves.Size is { } sizeCurve)
+            halfSize *= ParticleCurveCache.Sample(sizeCurve, particle.CurveIndex, particle.CurveLerp);
+        return halfSize;
+    }
+
+    internal static float GetParticleStretch(float stretchFactor, float speed)
+        => stretchFactor > 0f && speed > 0.001f ? 1f + (speed * stretchFactor) : 1f;
+
+    internal static float GetParticleCullRadius(float halfSize, float stretch) => MathF.Abs(halfSize) * (1f + stretch);
+
+    private void QueueSubEmitter(ProtoId<ParticleEffectPrototype>? id, ActiveEmitter emitter, ParticleData particle, float eyeAngle)
+    {
+        if (id is not { } effect)
+            return;
+
+        var coordinates = GetParticleMapCoordinates(particle, emitter, eyeAngle);
+        if (coordinates.MapId != MapId.Nullspace)
+            _pendingSubEmitters.Add((effect, coordinates, emitter.SubEmitterDepth + 1));
+    }
+
+    /// <summary>Ages off-screen particles and processes discrete bursts without running movement or continuous emission.</summary>
+    private void AgeOffScreenParticles(ActiveEmitter emitter, float elapsed, float eyeAngle)
+    {
+        UpdateEmitterVelocity(emitter, elapsed);
+        emitter.Age += TimeSpan.FromSeconds(elapsed);
 
         for (var i = emitter.LiveParticles.Count - 1; i >= 0; i--)
         {
             var p = emitter.LiveParticles[i];
-            p.Age += dt;
-            p.UpdateCurveSample();
+            p.Age += elapsed;
             if (p.Age >= p.Lifetime)
-                KillParticle(emitter, i);
+                KillParticle(emitter, i, eyeAngle);
+            else
+                p.UpdateCurveSample();
         }
+
+        if (!emitter.Exhausted && emitter.Proto.Bursts.Count != 0)
+            UpdateEmitterAngle(emitter, eyeAngle);
+
+        var duration = emitter.Overrides?.Duration ?? emitter.Proto.Duration;
+        EmitTimedBursts(emitter, duration, eyeAngle);
     }
+    #endregion
 
     /// <summary>
     /// Removes one live particle and returns it to the emitter-local pool.
     /// All particle death paths go through here so the global budget cannot quietly drift. =^..^=
     /// </summary>
-    private void KillParticle(ActiveEmitter emitter, int index)
+    private void KillParticle(ActiveEmitter emitter, int index, float eyeAngle) // Starlight
     {
         var particle = emitter.LiveParticles[index];
+        QueueSubEmitter(emitter.Proto.SubEmitterOnDeath, emitter, particle, eyeAngle); // Starlight
         var last = emitter.LiveParticles.Count - 1;
         if (index != last)
             emitter.LiveParticles[index] = emitter.LiveParticles[last];

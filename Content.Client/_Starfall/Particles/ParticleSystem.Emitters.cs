@@ -14,23 +14,24 @@ public sealed partial class ParticleSystem
     /// <summary>
     /// Creates a new ActiveEmitter from a prototype and initial state.
     /// </summary>
-    private ActiveEmitter CreateEmitter(ParticleEffectPrototype proto, MapCoordinates coords, EntityUid? attached)
+    private ActiveEmitter? CreateEmitter(ParticleEffectPrototype proto, MapCoordinates coords, EntityUid? attached)
     {
+        if (ResolveFrames(proto) is not { } frames) // Starlight
+            return null; // Starlight
+
         var emitter = new ActiveEmitter
         {
             Proto = proto,
             MapCoords = coords,
-            Coordinates = _transform.ToCoordinates(coords),
+            Coordinates = GetEmitterCoordinates(proto, coords, // Starlight
+                TryComp(attached, out TransformComponent? xform) && xform.MapID == coords.MapId ? xform.GridUid : null), // Starlight
             AttachedEntity = attached,
             Handle = _nextHandle++,
-            SpawnOffset = proto.SpawnOffset,
             Curves = GetCurveCache(proto),
             ResolvedPrototypeMaxCount = proto.MaxCount ?? CalculateMaxCount(proto),
+            Frames = frames.Frames, // Starlight
+            Delays = frames.Delays, // Starlight
         };
-        ResolveFrames(emitter);
-
-        emitter.EffectiveEmitAngle = (float)emitter.Proto.EmitAngle.Theta;
-        ApplyEmitterRotation(emitter, (float)_eye.CurrentEye.Rotation);
 
         foreach (var _ in proto.Bursts)
             emitter.FiredBursts.Add(false);
@@ -38,76 +39,70 @@ public sealed partial class ParticleSystem
         return emitter;
     }
 
-    private void TickEmitter(ActiveEmitter emitter, float dt, float eyeAngle)
+    #region Starlight
+    private EntityCoordinates GetEmitterCoordinates(ParticleEffectPrototype proto, MapCoordinates coords, EntityUid? attachedGrid = null)
     {
-        var proto = emitter.Proto;
-
-        // Update attached entity position and track emitter velocity
-        var newPos = emitter.MapCoords.Position;
-        if (emitter.AttachedEntity is { } attachedEnt)
+        if (proto.ResolvedSimulationSpace == ParticleSimulationSpace.Grid)
         {
-            if (Deleted(attachedEnt))
+            if (attachedGrid is { } grid)
+                return _transform.ToCoordinates(grid, coords);
+
+            if (_mapSystem.TryFindGridAt(coords, out var gridUid, out _))
+                return _transform.ToCoordinates(gridUid, coords);
+        }
+
+        return _transform.ToCoordinates(coords);
+    }
+
+    private void RefreshEmitterCoordinates(ActiveEmitter emitter)
+    {
+        if (emitter.AttachedEntity is { } attached)
+        {
+            if (TryComp(attached, out TransformComponent? xform) && xform.MapID != MapId.Nullspace)
             {
-                emitter.Exhausted = true;
-                emitter.AttachedEntity = null;
-            }
-            else
-            {
-                var attachedCoords = _transform.GetMapCoordinates(attachedEnt);
-                if (attachedCoords.MapId == MapId.Nullspace)
+                if (emitter.MapCoords.MapId != xform.MapID)
                 {
-                    emitter.Exhausted = true;
-                    emitter.AttachedEntity = null;
-                    return;
+                    emitter.EmitterVelocity = Vector2.Zero;
+                    emitter.VelocityInitialized = false;
                 }
 
-                newPos = attachedCoords.Position;
-                emitter.MapCoords = attachedCoords; // update both position AND MapId
-                emitter.Coordinates = _transform.ToCoordinates(attachedCoords);
+                emitter.MapCoords = _transform.GetMapCoordinates(xform);
+                emitter.Coordinates = GetEmitterCoordinates(emitter.Proto, emitter.MapCoords, xform.GridUid);
+                return;
             }
+
+            emitter.Exhausted = true;
+            emitter.AttachedEntity = null;
         }
 
-        if (!emitter.VelocityInitialized)
+        if (Deleted(emitter.Coordinates.EntityId))
         {
-            emitter.PreviousPosition = newPos;
-            emitter.VelocityInitialized = true;
+            // Particles left on other grids or maps can still finish their lifetimes.
+            emitter.Exhausted = true;
+            return;
         }
 
-        if (dt > 0f)
-            emitter.EmitterVelocity = (newPos - emitter.PreviousPosition) / dt;
+        emitter.MapCoords = _transform.ToMapCoordinates(emitter.Coordinates);
+        if (emitter.MapCoords.MapId == MapId.Nullspace)
+            emitter.Exhausted = true;
+    }
 
-        emitter.PreviousPosition = newPos;
+    private void UpdateEmitterVelocity(ActiveEmitter emitter, float elapsed)
+    {
+        var position = emitter.MapCoords.Position;
+        if (emitter.VelocityInitialized && elapsed > 0f)
+            emitter.EmitterVelocity = (position - emitter.PreviousPosition) / elapsed;
 
-        // Aim-at: recompute emit angle toward target each tick
-        Vector2? targetWorldPos = null;
-        if (emitter.TargetEntity is { } targetEnt)
-        {
-            if (!Deleted(targetEnt))
-                targetWorldPos = _transform.GetMapCoordinates(targetEnt).Position;
-            else
-                emitter.TargetEntity = null; // entity GONE, fall to TargetPosition
-        }
-        if (targetWorldPos == null && emitter.TargetPosition.HasValue)
-            targetWorldPos = emitter.TargetPosition.Value;
+        emitter.PreviousPosition = position;
+        emitter.VelocityInitialized = true;
+    }
+    #endregion
 
-        if (targetWorldPos.HasValue)
-        {
-            var worldDir = targetWorldPos.Value - emitter.MapCoords.Position;
-            if (worldDir.LengthSquared() > 0.0001f)
-            {
-                // Convert world direction to screen-space direction to angle (0 = screen-up)
-                var screenDirection = RotateVector(worldDir, eyeAngle);
-                emitter.EffectiveEmitAngle = MathF.Atan2(screenDirection.X, screenDirection.Y);
-            }
-        }
-        else
-        {
-            // No target, keep in sync with the overridden emit angle if set, otherwise prototype default
-            var baseAngle = emitter.Overrides?.EmitAngle ?? emitter.Proto.EmitAngle;
-            emitter.EffectiveEmitAngle = (float)baseAngle.Theta;
-
-            ApplyEmitterRotation(emitter, eyeAngle);
-        }
+    private void TickEmitter(ActiveEmitter emitter, float dt, float elapsed, float eyeAngle) // Starlight
+    {
+        var proto = emitter.Proto;
+        UpdateEmitterVelocity(emitter, elapsed); // Starlight
+        UpdateEmitterAngle(emitter, eyeAngle); // Starlight
 
         // Resolve overridable scalars once per tick
         // ᓚᘏᗢ <( look how pretty the formatting is :)
@@ -118,32 +113,25 @@ public sealed partial class ParticleSystem
         var gravity      = ovr?.Gravity       ?? proto.Gravity;
         var noiseStr     = ovr?.NoiseStrength ?? proto.NoiseStrength;
         var noiseFreq    = ovr?.NoiseFrequency ?? proto.NoiseFrequency;
-        var duration     = (float)(ovr?.Duration      ?? proto.Duration).TotalSeconds;
+        var duration     = ovr?.Duration      ?? proto.Duration;
         var emissionRate = ovr?.EmissionRate  ?? proto.EmissionRate;
-        var maxCount     = ResolveMaxCount(emitter);
 
-        if (proto.RotateWithEmitter && constForce != Vector2.Zero &&
-            emitter.AttachedEntity is { } forceEnt && !Deleted(forceEnt))
+        if (proto.RotateWithEmitter && constForce != Vector2.Zero && emitter.AttachedEntity.HasValue)
         {
-            // Directional effects define force in emitter-local space. Convert it to the
-            // screen-space simulation coordinates; the draw path later applies the grid transform.
-            var localForce = Transform(forceEnt).LocalRotation.RotateVec(constForce);
-            constForce = RotateVector(localForce, eyeAngle);
+            var rotation = emitter.AttachmentRotation - emitter.CoordinateRotation; // Starlight
+            constForce = RotateVector(rotation.RotateVec(constForce), eyeAngle); // Starlight
         }
 
         // Precompute per-tick constants for SimulateParticle to avoid recomputing per particle.
         var dragMul     = drag > 0f ? MathF.Exp(-drag * dt) : 1f;
         var termSpeedSq = termSpeed > 0f ? termSpeed * termSpeed : float.MaxValue;
 
-        // Advance age and check duration
-        emitter.Age += TimeSpan.FromSeconds(dt);
-        if (!emitter.Exhausted && duration > 0f && emitter.Age.TotalSeconds >= duration)
-            emitter.Exhausted = true;
+        emitter.Age += TimeSpan.FromSeconds(elapsed); // Starlight
 
         // RSI animation
         if (emitter.Delays.Length > 0 && emitter.Frames.Length > 0)
         {
-            emitter.AnimTimer += dt;
+            emitter.AnimTimer += elapsed; // Starlight
             while (emitter.AnimTimer >= emitter.Delays[emitter.AnimFrame])
             {
                 var delay = emitter.Delays[emitter.AnimFrame];
@@ -154,55 +142,27 @@ public sealed partial class ParticleSystem
             }
         }
 
-        // Simulate live particles. Reverse iteration lets KillParticle remove in-place.
         for (var i = emitter.LiveParticles.Count - 1; i >= 0; i--)
         {
             var p = emitter.LiveParticles[i];
-            p.Age += dt;
-            p.UpdateCurveSample();
-
+            p.Age += elapsed; // Starlight
             if (p.Age >= p.Lifetime)
             {
-                if (proto.SubEmitterOnDeath.HasValue)
-                {
-                    var worldPos = ComputeParticleWorldPos(p, emitter, eyeAngle);
-                    _pendingSubEmitters.Add((proto.SubEmitterOnDeath.Value,
-                        new MapCoordinates(worldPos, emitter.MapCoords.MapId),
-                        emitter.SubEmitterDepth + 1));
-                }
-
-                KillParticle(emitter, i);
+                KillParticle(emitter, i, eyeAngle); // Starlight
                 continue;
             }
 
+            p.UpdateCurveSample(); // Starlight
             SimulateParticle(p, dt, dragMul, constForce, termSpeed, termSpeedSq, gravity, noiseStr, noiseFreq, emitter.Curves);
         }
 
-        // Timed bursts
-        if (!emitter.Exhausted)
-        {
-            for (var b = 0; b < proto.Bursts.Count; b++)
-            {
-                if (emitter.FiredBursts[b])
-                    continue;
-                var burst = proto.Bursts[b];
-                if (emitter.Age < burst.Time)
-                    continue;
-
-                var qualityMult = GetQualityMultiplier(proto);
-                var scaledMax = GetScaledMaxCount(emitter, maxCount, qualityMult);
-                var toEmit = (int)Math.Ceiling(burst.Count * qualityMult * emitter.Intensity);
-                for (var j = 0; j < toEmit && _liveParticleCount < _globalBudget && emitter.LiveCount < scaledMax; j++)
-                    EmitParticle(emitter, eyeAngle);
-                emitter.FiredBursts[b] = true;
-            }
-        }
+        EmitTimedBursts(emitter, duration, eyeAngle); // Starlight
 
         // Continuous emission
         if (!emitter.Exhausted && !proto.Burst)
         {
             var qualityMult = GetQualityMultiplier(proto);
-            var scaledMax = GetScaledMaxCount(emitter, maxCount, qualityMult);
+            var scaledMax = GetScaledMaxCount(emitter, ResolveMaxCount(emitter), qualityMult);
             var available = _globalBudget - _liveParticleCount;
             var canEmit = Math.Min(scaledMax - emitter.LiveCount, available);
             if (canEmit > 0)
@@ -211,13 +171,13 @@ public sealed partial class ParticleSystem
                 var emissionMult = 1f;
                 if (emitter.Curves.Emission is { } emissionCurve)
                 {
-                    var t = duration > 0f
-                        ? Math.Clamp((float)(emitter.Age.TotalSeconds / duration), 0f, 1f)
+                    var t = duration > TimeSpan.Zero // Starlight
+                        ? Math.Clamp((float)(emitter.Age / duration), 0f, 1f) // Starlight
                         : Math.Clamp((float)emitter.Age.TotalSeconds, 0f, 1f);
                     emissionMult = ParticleCurveCache.Sample(emissionCurve, t);
                 }
 
-                emitter.EmitAccum += emissionRate * emissionMult * dt * emitter.Intensity;
+                emitter.EmitAccum += emissionRate * emissionMult * elapsed * emitter.Intensity; // Starlight
                 var toEmit = (int)emitter.EmitAccum;
                 emitter.EmitAccum -= toEmit;
                 toEmit = Math.Min(toEmit, canEmit);
@@ -226,15 +186,48 @@ public sealed partial class ParticleSystem
                     EmitParticle(emitter, eyeAngle);
             }
         }
-
-        if (proto.Burst && !emitter.Exhausted)
-            emitter.Exhausted = true;
     }
 
-    private void BurstEmit(ActiveEmitter emitter)
+    #region Starlight
+    // Timed bursts due by the cutoff still fire if a frame crosses it.
+    private void EmitTimedBursts(ActiveEmitter emitter, TimeSpan duration, float eyeAngle)
+    {
+        if (emitter.Exhausted)
+            return;
+
+        var expired = duration > TimeSpan.Zero && emitter.Age >= duration;
+        var cutoff = expired ? duration : emitter.Age;
+        var hasPendingBurst = false;
+        var proto = emitter.Proto;
+        for (var i = 0; i < proto.Bursts.Count; i++)
+        {
+            if (emitter.FiredBursts[i])
+                continue;
+
+            var burst = proto.Bursts[i];
+            if (burst.Time > cutoff)
+            {
+                hasPendingBurst = true;
+                continue;
+            }
+
+            var qualityMult = GetQualityMultiplier(proto);
+            var scaledMax = GetScaledMaxCount(emitter, ResolveMaxCount(emitter), qualityMult);
+            var toEmit = Math.Ceiling(burst.Count * qualityMult * emitter.Intensity);
+            for (var j = 0; j < toEmit && _liveParticleCount < _globalBudget && emitter.LiveCount < scaledMax; j++)
+                EmitParticle(emitter, eyeAngle);
+
+            emitter.FiredBursts[i] = true;
+        }
+
+        // Burst effects emit once immediately and can also have scheduled bursts.
+        emitter.Exhausted = expired || (proto.Burst && !hasPendingBurst);
+    }
+    #endregion
+
+    private void BurstEmit(ActiveEmitter emitter, float eyeAngle) // Starlight
     {
         var proto = emitter.Proto;
-        var eyeAngle = (float)_eye.CurrentEye.Rotation;
         var qualityMultiplier = GetQualityMultiplier(proto);
         var requestedMax = ResolveMaxCount(emitter);
         var count = GetScaledMaxCount(emitter, requestedMax, qualityMultiplier);
@@ -283,43 +276,26 @@ public sealed partial class ParticleSystem
         p.Velocity = new Vector2(MathF.Sin(angle), MathF.Cos(angle)) * speed;
         p.LocalOffset = SampleEmissionShape(proto.Shape);
 
-        // Local effects carry their spawn offset in LocalOffset. Map/grid effects bake it into
-        // their captured spawn origin below so it is not applied twice.
-        var spawnOffset = emitter.Overrides?.SpawnOffset ?? emitter.SpawnOffset;
-        var simulationSpace = proto.ResolvedSimulationSpace;
-        if (simulationSpace == ParticleSimulationSpace.Local && spawnOffset != default)
+        #region Starlight
+        p.SimulationSpace = proto.ResolvedSimulationSpace;
+        switch (p.SimulationSpace)
         {
-            p.LocalOffset += RotateVector(spawnOffset, eyeAngle);
+            case ParticleSimulationSpace.Local:
+                p.LocalOffset += RotateVector(emitter.WorldSpawnOffset, eyeAngle);
+                break;
+            case ParticleSimulationSpace.Map:
+                p.SpawnMapCoordinates = emitter.MapCoords.Offset(emitter.WorldSpawnOffset);
+                break;
+            case ParticleSimulationSpace.Grid:
+                p.SpawnCoordinates = emitter.ParticleSpawnCoordinates;
+                break;
         }
+        #endregion
 
-        // InheritVelocity: convert emitter world velocity to screen space then add
         if (inheritVel != 0f && emitter.EmitterVelocity != Vector2.Zero)
         {
-            var wv = emitter.EmitterVelocity * inheritVel;
-            p.Velocity += RotateVector(wv, eyeAngle);
-        }
-
-        if (simulationSpace != ParticleSimulationSpace.Local)
-        {
-            if (proto.RotateWithEmitter && emitter.AttachedEntity is { } offsetEnt && !Deleted(offsetEnt))
-            {
-                // SpawnOffset is local to the attached entity for directional effects. Because
-                // these coordinates are relative to the grid, shuttle rotation moves the nozzle
-                // position automatically on every subsequent draw.
-                var localOffset = Transform(offsetEnt).LocalRotation.RotateVec(spawnOffset);
-                p.SpawnCoordinates = new EntityCoordinates(
-                    emitter.Coordinates.EntityId,
-                    emitter.Coordinates.Position + localOffset);
-            }
-            else
-            {
-                var spawnCoords = new MapCoordinates(
-                    emitter.MapCoords.Position + spawnOffset,
-                    emitter.MapCoords.MapId);
-                p.SpawnCoordinates = _transform.ToCoordinates(spawnCoords);
-            }
-
-            p.SpawnMapPosition = _transform.ToMapCoordinates(p.SpawnCoordinates).Position;
+            var inherited = (-emitter.CoordinateRotation).RotateVec(emitter.EmitterVelocity * inheritVel); // Starlight
+            p.Velocity += RotateVector(inherited, eyeAngle); // Starlight
         }
 
         p.SpawnSpeed = speed;
@@ -339,14 +315,7 @@ public sealed partial class ParticleSystem
 
         emitter.LiveParticles.Add(p);
 
-        // Sub-emitter on spawn
-        if (proto.SubEmitterOnSpawn.HasValue)
-        {
-            var worldPos = ComputeParticleWorldPos(p, emitter, eyeAngle);
-            _pendingSubEmitters.Add((proto.SubEmitterOnSpawn.Value,
-                new MapCoordinates(worldPos, emitter.MapCoords.MapId),
-                emitter.SubEmitterDepth + 1));
-        }
+        QueueSubEmitter(proto.SubEmitterOnSpawn, emitter, p, eyeAngle); // Starlight
     }
 
     #endregion
@@ -369,32 +338,28 @@ public sealed partial class ParticleSystem
         var effectiveMax = emitter.Proto.IgnoreQualitySettings && _quality < 3
             ? Math.Min(requestedMax, IgnoreQualityMaxParticles)
             : requestedMax;
-        return (int)Math.Ceiling(
-            Math.Min(effectiveMax, HardMaxParticles) * qualityMultiplier * Math.Max(emitter.Intensity, 0f));
+        var scaled = Math.Min(effectiveMax, HardMaxParticles) * qualityMultiplier * Math.Max(emitter.Intensity, 0f); // Starlight
+        return (int)Math.Ceiling(Math.Min(scaled, HardMaxParticles)); // Starlight
     }
 
-    private static int ResolveMaxCount(ActiveEmitter emitter)
-    {
-        if (emitter.Overrides?.MaxCount is { } runtimeMax)
-            return runtimeMax;
-        return emitter.ResolvedPrototypeMaxCount;
-    }
+    private static int ResolveMaxCount(ActiveEmitter emitter) => emitter.Overrides?.MaxCount ?? emitter.ResolvedPrototypeMaxCount;
 
-    private static int CalculateMaxCount(ParticleEffectPrototype prototype)
+    private static int CalculateMaxCount(ParticleEffectPrototype prototype, ParticleRuntimeOverrides? overrides = null) // Starlight
     {
         if (prototype.Burst)
             return DefaultBurstMaxCount;
 
         var lifetime = Math.Max(
-            (prototype.Lifetime + prototype.LifetimeVariance.Duration()).TotalSeconds,
+            (overrides?.Lifetime ?? prototype.Lifetime).TotalSeconds + // Starlight
+            Math.Abs((overrides?.LifetimeVariance ?? prototype.LifetimeVariance).TotalSeconds), // Starlight
             0.05);
 
         var peakEmissionMultiplier = prototype.EmissionOverTime.Count == 0 ? 1f : 0f;
         foreach (var key in prototype.EmissionOverTime)
             peakEmissionMultiplier = Math.Max(peakEmissionMultiplier, key.Value);
 
-        var continuousCount = (int)Math.Ceiling(
-            Math.Max(prototype.EmissionRate, 0f) * peakEmissionMultiplier * lifetime);
+        var continuousCount = Math.Ceiling(
+            Math.Max(overrides?.EmissionRate ?? prototype.EmissionRate, 0f) * peakEmissionMultiplier * lifetime); // Starlight
 
         // Timed bursts can overlap both continuous particles and one another. Adding them all is
         // intentionally conservative; the global budget and hard ceiling still get the final say.
@@ -402,19 +367,66 @@ public sealed partial class ParticleSystem
         foreach (var burst in prototype.Bursts)
             burstCount += Math.Max(burst.Count, 0);
 
-        return (int)Math.Clamp(continuousCount + burstCount, 1L, AutomaticMaxCount);
+        return (int)Math.Clamp(continuousCount + burstCount, 1d, AutomaticMaxCount); // Starlight
     }
 
-    private void ApplyEmitterRotation(ActiveEmitter emitter, float eyeAngle)
+    #region Starlight
+    // Resolve directional rotation and targets in the space the new particles will occupy.
+    private void UpdateEmitterAngle(ActiveEmitter emitter, float eyeAngle)
     {
-        if (!emitter.Proto.RotateWithEmitter ||
-            emitter.AttachedEntity is not { } rotatingEnt ||
-            Deleted(rotatingEnt))
-            return;
+        var proto = emitter.Proto;
+        TryComp(emitter.AttachedEntity, out TransformComponent? attachment);
+        emitter.AttachmentRotation = proto.RotateWithEmitter && attachment != null
+            ? _transform.GetWorldRotation(attachment)
+            : Angle.Zero;
 
-        // Stay in grid-local space here; rendering applies the grid's live world rotation.
-        var localDirection = Transform(rotatingEnt).LocalRotation.RotateVec(Vector2.UnitY);
-        var screenDirection = RotateVector(localDirection, eyeAngle);
-        emitter.EffectiveEmitAngle += MathF.Atan2(screenDirection.X, screenDirection.Y);
+        var offset = emitter.Overrides?.SpawnOffset ?? emitter.SpawnOffset;
+        emitter.WorldSpawnOffset = emitter.AttachmentRotation.RotateVec(offset);
+        emitter.CoordinateRotation = Angle.Zero;
+        if (proto.ResolvedSimulationSpace == ParticleSimulationSpace.Grid)
+        {
+            // Keep attached nozzles on their grid even if the offset extends beyond its tiles.
+            var attachedGrid = attachment is not null && attachment.MapID == emitter.MapCoords.MapId
+                ? attachment.GridUid
+                : null;
+            emitter.ParticleSpawnCoordinates = attachedGrid.HasValue && offset == default
+                ? emitter.Coordinates
+                : GetEmitterCoordinates(proto, emitter.MapCoords.Offset(emitter.WorldSpawnOffset), attachedGrid);
+            if (TryComp(emitter.ParticleSpawnCoordinates.EntityId, out TransformComponent? parent))
+                emitter.CoordinateRotation = _transform.GetWorldRotation(parent);
+        }
+
+        var targetPosition = emitter.TargetPosition;
+        if (emitter.TargetEntity is { } target)
+        {
+            if (!TryComp(target, out TransformComponent? xform))
+                emitter.TargetEntity = null;
+            else if (xform.MapID == emitter.MapCoords.MapId)
+                targetPosition = _transform.GetWorldPosition(xform);
+        }
+
+        if (targetPosition is { } position)
+        {
+            var direction = position - emitter.MapCoords.Position;
+            if (direction.LengthSquared() > 0.0001f)
+                emitter.LastAimDirection = direction;
+        }
+
+        if (emitter.LastAimDirection is { } aimDirection)
+        {
+            var direction = RotateVector((-emitter.CoordinateRotation).RotateVec(aimDirection), eyeAngle);
+            emitter.EffectiveEmitAngle = MathF.Atan2(direction.X, direction.Y);
+            return;
+        }
+
+        var baseAngle = emitter.Overrides?.EmitAngle ?? emitter.Proto.EmitAngle;
+        emitter.EffectiveEmitAngle = (float)baseAngle.Theta;
+        if (emitter.Proto.RotateWithEmitter && emitter.AttachedEntity.HasValue)
+        {
+            var rotation = emitter.AttachmentRotation - emitter.CoordinateRotation;
+            var direction = RotateVector(rotation.RotateVec(Vector2.UnitY), eyeAngle);
+            emitter.EffectiveEmitAngle += MathF.Atan2(direction.X, direction.Y);
+        }
     }
+    #endregion
 }

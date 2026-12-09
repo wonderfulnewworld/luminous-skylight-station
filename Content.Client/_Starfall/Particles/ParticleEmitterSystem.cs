@@ -40,15 +40,11 @@ public sealed partial class ParticleEmitterSystem : EntitySystem
         if (coords.MapId == MapId.Nullspace)
             return;
 
-        var emitter = _particles.SpawnEffect(ent.Comp.Effect, coords, ent.Owner, ent.Comp.ColorOverride);
+        // Starlight, Initial bursts use the same component settings as later emissions.
+        var emitter = _particles.SpawnEffect(ent.Comp.Effect, coords, ent.Owner, ent.Comp.ColorOverride, // Starlight
+            ent.Comp.Intensity, ent.Comp.SpawnOffset == default ? null : ent.Comp.SpawnOffset); // Starlight
         if (emitter == null)
             return;
-
-        if (ent.Comp.Intensity != 1f) // ᓚᘏᗢ <(loss of precision is fineeeeeee
-            emitter.Intensity = ent.Comp.Intensity;
-
-        if (ent.Comp.SpawnOffset != default)
-            emitter.SpawnOffset = ent.Comp.SpawnOffset;
 
         _activeEmitters[ent.Owner] = emitter;
     }
