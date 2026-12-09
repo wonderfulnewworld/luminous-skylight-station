@@ -16,11 +16,11 @@
 
   The first thing you will want to do is to find a suitable crewmember.
 
-  You can do so by using the "Check If Convertible" action automatically given to you.
+  Crewmembers you can convert are marked with an icon only you can see while you are unpaired.
 
-  This action will quietly check and tell you if someone is possible to convert or not.
+  You cannot convert anyone who is mindshielded, another antagonist, or someone who is a target of your objectives.
 
-  You will not be able to convert anyone who is mindshielded or anyone who has Blood Bound turned off in their character creation panel.
+  A crewmember must have the Blood Bound antagonist preference enabled or have the Blood Bound trait.
 
   ### Converting a crewmember
 

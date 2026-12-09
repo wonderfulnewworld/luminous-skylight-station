@@ -12,6 +12,7 @@ blood-bound-round-end = [color=white]{CAPITALIZE($name)}[/color] ([color=gray]{$
 blood-bound-recruiter-greeting =
     You are a Blood Bound.
     You have been given the ability to take a blood oath with one member of the crew.
+    Look for the icon above crewmembers who can join your oath.
     Use this ability wisely and finish your objectives given to you by the Children of Nar'Sie.
 
 blood-bound-role-greeting =
@@ -30,7 +31,6 @@ blood-bound-convert-failed-shielded = {CAPITALIZE(THE($converted))}'s mind is to
 blood-bound-convert-failed-dead = {CAPITALIZE(THE($converted))} is dead
 blood-bound-convert-failed-preference = {CAPITALIZE(THE($converted))}'s mind is unaffected by the conversion
 
-blood-bound-convert-convertible = {CAPITALIZE(THE($converted))} is convertible
 blood-bound-conversion-popup = {CAPITALIZE(THE($converter))} grabs {THE($converted)} firmly and digs deep symbols into their arms.
 
 guide-entry-blood-bound = Blood Bound

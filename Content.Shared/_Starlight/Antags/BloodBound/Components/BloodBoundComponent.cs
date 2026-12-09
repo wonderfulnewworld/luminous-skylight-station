@@ -24,9 +24,9 @@ public sealed partial class BloodBoundComponent : Component
     public ProtoId<FactionIconPrototype> BloodBoundIcon = "BloodBoundFaction";
 
     /// <summary>
-    /// Grants recruitment actions until a partner is bound. Recruited members do not receive them.
+    /// Grants the Convert action and recruitment icons until a partner is bound.
     /// </summary>
-    [DataField]
+    [DataField, AutoNetworkedField]
     public bool CanRecruit;
 
     [DataField]
@@ -34,12 +34,6 @@ public sealed partial class BloodBoundComponent : Component
 
     [DataField]
     public EntityUid? ConvertActionEntity;
-
-    [DataField]
-    public EntProtoId<EntityTargetActionComponent> CheckConvertAction = "ActionBloodBoundCheckConvert";
-
-    [DataField]
-    public EntityUid? CheckConvertActionEntity;
 
     /// <summary>
     /// Required antag preference for recruitment unless the target has the Blood Bound trait.
@@ -79,5 +73,3 @@ public sealed partial class BloodBoundComponent : Component
 }
 
 public sealed partial class BloodBoundConvertActionEvent : EntityTargetActionEvent;
-
-public sealed partial class BloodBoundCheckConvertActionEvent : EntityTargetActionEvent;

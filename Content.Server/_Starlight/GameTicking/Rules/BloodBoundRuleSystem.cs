@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Content.Server._Starlight.GameTicking.Rules.Components;
 using Content.Server._Starlight.Antags.BloodBound.Systems;
@@ -15,6 +16,7 @@ using Content.Server.Stunnable;
 using Content.Shared._Starlight.Antags.BloodBound.Components;
 using Content.Shared._Starlight.Traits.Antags;
 using Content.Shared.Database;
+using Content.Shared.GameTicking.Components;
 using Content.Shared.Humanoid;
 using Content.Shared.IdentityManagement;
 using Content.Shared.Mind;
@@ -44,13 +46,63 @@ public sealed partial class BloodBoundRuleSystem : GameRuleSystem<BloodBoundRule
     [Dependency] private StunSystem _stunSystem = default!;
     [Dependency] private TargetObjectiveSystem _targetObjectiveSystem = default!;
 
+    private readonly List<Entity<BloodBoundComponent>> _recruiters = [];
+    private readonly HashSet<EntityUid> _eligibleRecruiters = [];
+
     public override void Initialize()
     {
         base.Initialize();
 
         SubscribeLocalEvent<BloodBoundRuleComponent, ObjectivesTextPrependEvent>(OnObjectivesTextPrepend);
         SubscribeLocalEvent<BloodBoundComponent, BloodBoundConvertActionEvent>(OnBloodBoundConvert);
-        SubscribeLocalEvent<BloodBoundComponent, BloodBoundCheckConvertActionEvent>(OnBloodBoundCheckConvert);
+    }
+
+    protected override void ActiveTick(EntityUid uid, BloodBoundRuleComponent component, GameRuleComponent gameRule, float frameTime)
+    {
+        if (Timing.CurTime < component.NextConvertibleUpdate)
+            return;
+
+        component.NextConvertibleUpdate = Timing.CurTime + component.ConvertibleUpdateInterval;
+
+        _recruiters.Clear();
+        var bound = EntityQueryEnumerator<BloodBoundComponent>();
+        while (bound.MoveNext(out var recruiter, out var comp))
+        {
+            if (comp.CanRecruit && comp.Partner == null && _mindSystem.TryGetMind(recruiter, out _, out _))
+                _recruiters.Add((recruiter, comp));
+        }
+
+        if (_recruiters.Count == 0)
+        {
+            _bloodBound.ClearRecruitmentIcons();
+            return;
+        }
+
+        var candidates = AllEntityQuery<HumanoidAppearanceComponent>();
+        while (candidates.MoveNext(out var target, out _))
+        {
+            _eligibleRecruiters.Clear();
+            foreach (var recruiter in _recruiters)
+            {
+                if (CanConvert(recruiter, target, out _))
+                    _eligibleRecruiters.Add(recruiter);
+            }
+
+            _bloodBound.UpdateRecruitmentIcon(target, _eligibleRecruiters);
+        }
+
+        var icons = AllEntityQuery<BloodBoundRecruitmentIconComponent>();
+        while (icons.MoveNext(out var uidWithIcon, out var icon))
+        {
+            if (!HasComp<HumanoidAppearanceComponent>(uidWithIcon))
+                RemCompDeferred(uidWithIcon, icon);
+        }
+    }
+
+    protected override void Ended(EntityUid uid, BloodBoundRuleComponent component, GameRuleComponent gameRule, GameRuleEndedEvent args)
+    {
+        if (!GameTicker.IsGameRuleActive<BloodBoundRuleComponent>())
+            _bloodBound.ClearRecruitmentIcons();
     }
 
     private void OnObjectivesTextPrepend(Entity<BloodBoundRuleComponent> entity, ref ObjectivesTextPrependEvent args)
@@ -174,30 +226,6 @@ public sealed partial class BloodBoundRuleSystem : GameRuleSystem<BloodBoundRule
         if (entity.Comp.ConvertStunTime != null)
             _stunSystem.TryAddParalyzeDuration(args.Target, entity.Comp.ConvertStunTime.Value);
 
-    }
-
-    private void OnBloodBoundCheckConvert(Entity<BloodBoundComponent> entity,
-        ref BloodBoundCheckConvertActionEvent args)
-    {
-        if (!CanConvert(entity, args.Target, out var failureMessage))
-        {
-            _popupSystem.PopupEntity(
-                Loc.GetString(failureMessage,
-                    ("converter", Identity.Entity(entity, _entityManager)),
-                    ("converted", Identity.Entity(args.Target, _entityManager))),
-                args.Target,
-                entity,
-                PopupType.MediumCaution);
-            return;
-        }
-
-        _popupSystem.PopupEntity(
-            Loc.GetString("blood-bound-convert-convertible",
-                ("converter", Identity.Entity(entity, _entityManager)),
-                ("converted", Identity.Entity(args.Target, _entityManager))),
-            args.Target,
-            entity,
-            PopupType.Medium);
     }
 
     private bool CanConvert(
