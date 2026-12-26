@@ -36,8 +36,9 @@
       fillBaseName: fill-
       solutionName: drainBuffer
     - type: Damageable
-      damageContainer: StructuralInorganic
       damageModifierSet: StructuralMetallic
+    - type: Injurable
+      damageContainer: StructuralInorganic
     - type: Destructible
       thresholds:
         - trigger:

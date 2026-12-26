@@ -1,11 +1,7 @@
-﻿using Content.Shared.Implants.Components;
-using Content.Shared.Popups;
+using Content.Shared.Implants.Components;
 using Content.Shared.Store;
 using Content.Shared.Store.Components;
-using Content.Shared.Store.Events;
 using Content.Shared.UserInterface;
-using Robust.Shared.Prototypes;
-using Robust.Shared.Timing;
 using Robust.Shared.Utility;
 
 #region Starlight
@@ -22,23 +18,17 @@ namespace Content.Server.Store.Systems;
 /// </summary>
 public sealed partial class StoreSystem : SharedStoreSystem
 {
-    [Dependency] private IPrototypeManager _proto = default!;
-    [Dependency] private SharedPopupSystem _popup = default!;
-    [Dependency] private AccessReaderSystem _accessReader = default!;
-    [Dependency] private IGameTiming _timing = default!;
-    [Dependency] private SharedUserInterfaceSystem _uiSystem = default!;
-
     public override void Initialize()
     {
         base.Initialize();
 
         SubscribeLocalEvent<StoreComponent, ActivatableUIOpenAttemptEvent>(OnStoreOpenAttempt);
-        //SubscribeLocalEvent<AccessReaderComponent, ActivatableUIOpenAttemptEvent>(OnStoreOpenAttempt); //🌟Starlight🌟 This broke all the computers.
         SubscribeLocalEvent<StoreComponent, BeforeActivatableUIOpenEvent>(BeforeActivatableUiOpen);
 
         SubscribeLocalEvent<StoreComponent, MapInitEvent>(OnMapInit);
         SubscribeLocalEvent<StoreComponent, ComponentStartup>(OnStartup);
         SubscribeLocalEvent<StoreComponent, ComponentShutdown>(OnShutdown);
+
         SubscribeLocalEvent<RemoteStoreComponent, OpenUplinkImplantEvent>(OnImplantActivate);
 
         InitializeUi();
@@ -61,8 +51,9 @@ public sealed partial class StoreSystem : SharedStoreSystem
         // Starlight-end
         component.StartingMap = Transform(uid).MapUid;
 
-        if (!_ui.HasUi(uid, StoreUiKey.Key))
-            _ui.SetUi(uid, StoreUiKey.Key, new InterfaceData("StoreBoundUserInterface"));
+        // Add the bui key if it does not exist already (the check is needed to make sure that we don't overwrite existing InterfaceData).
+        if (!UI.HasUi(uid, StoreUiKey.Key))
+            UI.SetUi(uid, StoreUiKey.Key, new InterfaceData("StoreBoundUserInterface"));
     }
 
     private void OnStartup(EntityUid uid, StoreComponent component, ComponentStartup args)
@@ -90,7 +81,7 @@ public sealed partial class StoreSystem : SharedStoreSystem
         if (!component.OwnerOnly)
             return;
 
-        if (!_mind.TryGetMind(args.User, out var mind, out _))
+        if (!Mind.TryGetMind(args.User, out var mind, out _))
             return;
 
         component.AccountOwner ??= mind;
@@ -100,7 +91,7 @@ public sealed partial class StoreSystem : SharedStoreSystem
             return;
 
         if (!args.Silent)
-            _popup.PopupEntity(Loc.GetString("store-not-account-owner", ("store", uid)), uid, args.User);
+            Popup.PopupEntity(Loc.GetString("store-not-account-owner", ("store", uid)), uid, args.User);
 
         args.Cancel();
     }
@@ -110,6 +101,6 @@ public sealed partial class StoreSystem : SharedStoreSystem
         if (GetRemoteStore(entity.AsNullable()) is not { } store)
             return;
 
-        ToggleUi(args.Performer, store.Owner, store.Comp, entity, entity.Comp);
+        ToggleUi(args.Performer, store, store.Comp, entity, entity.Comp);
     }
 }

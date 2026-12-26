@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using Content.Shared.FixedPoint;
 using Content.Shared.PDA.Ringer;
 using Content.Shared.Store.Components;
@@ -12,7 +12,6 @@ namespace Content.Shared.Store;
 /// </summary>
 public abstract partial class SharedStoreSystem
 {
-    // Starlight: virtual so the server keeps the remote check, rift text, grid mode, and open-remote updates.
     /// <summary>
     /// Toggles the store Ui open and closed
     /// </summary>
@@ -21,7 +20,7 @@ public abstract partial class SharedStoreSystem
     /// <param name="component"></param>
     /// <param name="remoteAccess">The entity remotely accessing the store, if any.</param>
     /// <param name="remoteComponent">The remote access component, if any.</param>
-    public virtual void ToggleUi(EntityUid user, EntityUid storeEnt, StoreComponent? component = null, EntityUid? remoteAccess = null, RemoteStoreComponent? remoteComponent = null)
+    public void ToggleUi(EntityUid user, EntityUid storeEnt, StoreComponent? component = null, EntityUid? remoteAccess = null, RemoteStoreComponent? remoteComponent = null)
     {
         if (!Resolve(storeEnt, ref component))
             return;
@@ -55,7 +54,7 @@ public abstract partial class SharedStoreSystem
     /// <param name="user">The person who if opening the store ui. Listings are filtered based on this.</param>
     /// <param name="store">The store entity itself</param>
     /// <param name="component">The store component being refreshed.</param>
-    public virtual void UpdateUserInterface(EntityUid? user, EntityUid store, StoreComponent? component = null)
+    public void UpdateUserInterface(EntityUid? user, EntityUid store, StoreComponent? component = null)
     {
         if (!Resolve(store, ref component))
             return;
@@ -92,7 +91,7 @@ public abstract partial class SharedStoreSystem
     /// </summary>
     /// <param name="store">The store being updated.</param>
     /// <param name="state">The state being applied.</param>
-    public virtual void UpdateRemoteStores(EntityUid store, StoreUpdateState state)
+    public void UpdateRemoteStores(EntityUid store, StoreUpdateState state)
     {
         var query = EntityQueryEnumerator<RemoteStoreComponent, UserInterfaceComponent>();
         while (query.MoveNext(out var uid, out var remote, out var ui))
@@ -102,11 +101,5 @@ public abstract partial class SharedStoreSystem
 
             UI.SetUiState((uid, ui), StoreUiKey.Key, state);
         }
-    }
-
-    // Starlight: listing filters stay on the server store system.
-    public virtual IEnumerable<ListingDataWithCostModifiers> GetAvailableListings(EntityUid buyer, EntityUid store, StoreComponent component)
-    {
-        return Enumerable.Empty<ListingDataWithCostModifiers>();
     }
 }

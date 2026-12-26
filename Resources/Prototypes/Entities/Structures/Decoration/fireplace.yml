@@ -38,8 +38,9 @@
     autoRot: true #SL
     offset: "0, 0.3" #SL
   - type: Damageable
-    damageContainer: StructuralInorganic
     damageModifierSet: Metallic
+  - type: Injurable
+    damageContainer: StructuralInorganic
   - type: Destructible
     thresholds:
       - trigger:

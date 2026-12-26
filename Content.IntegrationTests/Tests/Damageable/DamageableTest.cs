@@ -97,6 +97,7 @@ namespace Content.IntegrationTests.Tests.Damageable
             name: {TestDamageableEntityId}
             components:
             -   type: Damageable
+            -   type: Injurable
                 damageContainer: testDamageContainer
 
         -   type: entity
@@ -104,6 +105,7 @@ namespace Content.IntegrationTests.Tests.Damageable
             name: {TestGroupedDamageEntityId}
             components:
             -   type: Damageable
+            -   type: Injurable
                 damageContainer: testDamageContainer
                 damage:
                     groups:
@@ -114,6 +116,7 @@ namespace Content.IntegrationTests.Tests.Damageable
             name: {TestMixMaxDamageEntityId}
             components:
             -   type: Damageable
+            -   type: Injurable
                 damageContainer: testDamageContainer
             -   type: PassiveDamage
                 damage:
@@ -129,6 +132,7 @@ namespace Content.IntegrationTests.Tests.Damageable
             name: {TestNullGroupDamageEntityId}
             components:
             -   type: Damageable
+            -   type: Injurable
                 damageContainer: testDamageContainer
                 damage:
                     groups: null
