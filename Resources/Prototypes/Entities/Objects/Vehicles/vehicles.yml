@@ -56,7 +56,7 @@
     size: Ginormous
   - type: Damageable
     damageModifierSet: Metallic
-  #- type: Injurable # Starlight, still don't have this pr...
+  - type: Injurable
     damageContainer: Inorganic
   - type: MovementSpeedModifier
     baseWalkSpeed: 2

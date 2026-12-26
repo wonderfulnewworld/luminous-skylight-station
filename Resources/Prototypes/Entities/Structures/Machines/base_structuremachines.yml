@@ -50,7 +50,9 @@
   abstract: true
   id: BaseMachineDestructible
   components:
-  - type: Damageable # Starlight, no injurable
+  - type: Damageable
+  - type: Injurable
+    damageContainer: StructuralInorganic
   - type: Destructible
     thresholds:
     - trigger: !type:DamageTrigger
